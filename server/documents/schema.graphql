@@ -667,7 +667,7 @@ input AddUserDocumentInput {
 
   """
   The fields of the document that are not covered by its other properties (see Document.fields).
-  When updating, they replace the fields stored so far.
+  When updating, they replace the fields stored so far; without them, the stored fields are kept.
   """
   fields: [FieldValueInput!]
 }
@@ -693,7 +693,7 @@ input UpdateUserDocumentInput {
 
   """
   The fields of the document that are not covered by its other properties (see Document.fields).
-  When updating, they replace the fields stored so far.
+  When updating, they replace the fields stored so far; without them, the stored fields are kept.
   """
   fields: [FieldValueInput!]
 }

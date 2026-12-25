@@ -803,6 +803,53 @@ describe('sync', () => {
       })
     })
 
+    it('are kept by an update without fields', async () => {
+      const fields = [{ field: 'publisher', value: 'Beehive Press' }]
+      await run(addWithFields, {
+        input: { id, other: { title: 'Honey' }, fields },
+      })
+
+      const updated = await run(updateWithFields, {
+        input: { id, generation: 1, other: { title: 'More honey' } },
+      })
+
+      expect(updated.data).toEqual({
+        updateUserDocument: {
+          __typename: 'Other',
+          title: 'More honey',
+          fields,
+        },
+      })
+    })
+
+    it('an update without journal removes the journal', async () => {
+      const article = gql`
+        mutation UpdateArticle($input: UpdateUserDocumentInput!) {
+          updateUserDocument(input: $input) {
+            ... on JournalArticle {
+              in {
+                journal {
+                  name
+                }
+              }
+            }
+          }
+        }
+      `
+      await run(addWithFields, {
+        input: {
+          id,
+          journalArticle: { in: { journal: { name: 'Bee World' } } },
+        },
+      })
+
+      const updated = await run(article, {
+        input: { id, generation: 1, journalArticle: { title: 'Honey' } },
+      })
+
+      expect(updated.data).toEqual({ updateUserDocument: { in: null } })
+    })
+
     it('are refused if one is given twice', async () => {
       const { error } = await run(addWithFields, {
         input: {

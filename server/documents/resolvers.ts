@@ -292,7 +292,7 @@ export class Mutation {
       convertDocumentInput(documentType, document),
       await getUserId(context),
       input.generation ?? null,
-      getFields(input),
+      input.fields == null ? null : getFields(input),
     )
   }
 

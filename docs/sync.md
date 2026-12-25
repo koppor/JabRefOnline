@@ -47,6 +47,9 @@ What the typed properties do not cover is stored as it is written in the BibTeX 
 
 This way, an entry written to the server comes back as it was written.
 
+An update carries the whole document: lists (citation keys, keywords, authors), the pages and the journal that are left out are removed, so a client sends every property it knows - `null` for what the entry does not have.
+Only `fields` are kept if an update leaves them out: a client that does not know them must not remove what another client stored there.
+
 ## Not done yet
 
 - The hash cannot be computed by a client, so a client cannot recognize that a change on the server is the change it made itself.

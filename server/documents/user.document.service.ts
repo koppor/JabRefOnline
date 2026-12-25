@@ -300,7 +300,7 @@ export class UserDocumentService {
    * Changes a document of the user, which creates a new revision of it.
    *
    * @param generation the revision the change is based on. If given, the change is refused if it is not the current revision.
-   * @param fields the fields of the document that are not covered by its other properties. They replace the ones stored so far.
+   * @param fields the fields of the document that are not covered by its other properties. They replace the ones stored so far; null keeps those.
    * @returns null if the user has no such document
    */
   async updateDocument(
@@ -308,11 +308,13 @@ export class UserDocumentService {
     document: UserDocumentUpdateInput,
     userId: string,
     generation: number | null = null,
-    fields: FieldValueInput[] = [],
+    fields: FieldValueInput[] | null = null,
   ): Promise<UserDocument | null> {
     const data = {
       ...document,
-      other: { create: fields },
+      ...(fields && { other: { create: fields } }),
+      // An update is the whole document: an article that is no longer in a journal has to lose it
+      ...(!document.journalIssue && { journalIssue: { disconnect: true } }),
       contributors: createContributors(document),
     }
     delete data.authors
@@ -331,11 +333,13 @@ export class UserDocumentService {
           documentId: id,
         },
       })
-      await tx.userDocumentOtherField.deleteMany({
-        where: {
-          documentId: id,
-        },
-      })
+      if (fields) {
+        await tx.userDocumentOtherField.deleteMany({
+          where: {
+            documentId: id,
+          },
+        })
+      }
       // The revision belongs to the server
       delete data.lastModified
       delete data.revisionNumber
