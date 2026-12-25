@@ -271,6 +271,8 @@ export class UserDocumentService {
     delete data.editors
     delete data.translators
     return await this.prisma.$transaction(async (tx) => {
+      // First, as it serializes the changes: of two concurrent additions with the same id, the second one finds the first one
+      data.lastModified = await this.nextModificationDate(tx)
       if (id !== null) {
         const existing = await tx.userDocument.findUnique({
           where: { id },
@@ -284,7 +286,6 @@ export class UserDocumentService {
           })
         }
       }
-      data.lastModified = await this.nextModificationDate(tx)
       const added = await tx.userDocument.create({ data })
       return await this.updateRevisionHash(tx, added.id)
     })

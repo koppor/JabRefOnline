@@ -688,6 +688,22 @@ describe('sync', () => {
     ])
   })
 
+  it('of two concurrent additions with the same id, one is refused', async () => {
+    const input = {
+      id: 'tz4a98xxat96iws9zmbrgj3a',
+      journalArticle: { title: 'New' },
+    }
+
+    const results = await Promise.all([
+      run(addMutation, { input }),
+      run(addMutation, { input }),
+    ])
+
+    const codes = results.map((result) => result.error?.extensions?.code)
+    expect(codes.filter((code) => code === 'REVISION_CONFLICT')).toHaveLength(1)
+    expect(codes.filter((code) => code === undefined)).toHaveLength(1)
+  })
+
   it('refuses an id that is no CUID', async () => {
     const { error } = await run(addMutation, {
       input: { id: '../etc', journalArticle: { title: 'New' } },
