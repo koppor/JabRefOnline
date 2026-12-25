@@ -26,6 +26,8 @@ model UserDocument {
   added DateTime @default(now())
   revisionNumber Int @default(1)
   revisionHash String
+  // Tombstone: the document was deleted, which other clients learn by its last revision
+  deleted Boolean @default(false)
 
   // Common fields
   title String?

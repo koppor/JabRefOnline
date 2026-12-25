@@ -91,7 +91,12 @@ An edge connecting the user to a changed node.
 """
 type UserChangesEdge {
   """
-  A node containing the change.
+  The id of the changed node.
+  """
+  id: ID!
+
+  """
+  A node containing the change. It is null if the node has been deleted.
   """
   node: Document
 

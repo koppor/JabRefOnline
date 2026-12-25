@@ -174,6 +174,12 @@ describe('query', () => {
                   "edges": [
                     {
                       "node": {
+                        "id": "ckonduhjk000701mh12wia4nf",
+                        "lastModified": 2020-12-01T00:00:00.000Z,
+                      },
+                    },
+                    {
+                      "node": {
                         "id": "ckondtcaf000101mh7x9g4gia",
                         "lastModified": 2021-01-01T00:00:00.000Z,
                       },

@@ -4,6 +4,7 @@ import type {
   UserChangesCursorInput,
   UserDocumentsConnection,
 } from '#graphql/resolver'
+import { GraphQLError } from 'graphql'
 import {
   ContributorRole,
   EntityType,
@@ -59,18 +60,77 @@ export type UserDocumentUpdateInput = Omit<
   translators?: AddPersonInput[]
 }
 
+/**
+ * The error a change is refused with, if it is not based on the current revision of the document.
+ * The client has to pull the changes, merge, and try again.
+ */
+export function revisionConflict(current: PlainUserDocument): GraphQLError {
+  return new GraphQLError(
+    'The document was changed in the meantime. Pull the changes and try again.',
+    {
+      extensions: {
+        code: 'REVISION_CONFLICT',
+        revision: {
+          generation: current.revisionNumber,
+          hash: current.revisionHash,
+        },
+      },
+    },
+  )
+}
+
+// Arbitrary, but fixed: identifies the lock serializing the changes of documents
+const DOCUMENT_CHANGE_LOCK = 20221011
+
 @injectable()
 export class UserDocumentService {
   constructor(@inject('PrismaClient') private prisma: PrismaClient) {}
+
+  /**
+   * The moment of a change, which is the checkpoint of the sync protocol.
+   * It is later than the moment of every other change: A client that pulled all changes up to some moment has to find every later change after that moment.
+   * Thus, changes are serialized (otherwise a change could be committed "in the past" of a concurrent pull) and the clock of the database is used (and pushed forward if two changes happen in the same millisecond).
+   */
+  private async nextModificationDate(
+    tx: Prisma.TransactionClient,
+  ): Promise<Date> {
+    // Serializes the changes of all users. Fine as long as changes are as short as they are.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${DOCUMENT_CHANGE_LOCK})`
+    const [{ next }] = await tx.$queryRaw<[{ next: Date }]>`
+      SELECT GREATEST(
+        date_trunc('milliseconds', clock_timestamp()),
+        (SELECT max("lastModified") FROM "UserDocument") + interval '1 millisecond'
+      )::timestamp(3) AS next`
+    return next
+  }
+
+  /**
+   * Stores the hash of the document as it is stored now.
+   */
+  private async updateRevisionHash(
+    tx: Prisma.TransactionClient,
+    id: string,
+  ): Promise<UserDocument> {
+    const document = await tx.userDocument.findUniqueOrThrow({
+      where: { id },
+      include: createInclude(false),
+    })
+    return await tx.userDocument.update({
+      where: { id },
+      data: { revisionHash: this.getRevisionHash(document) },
+      include: createInclude(false),
+    })
+  }
 
   getRevisionHash(
     document:
       | UserDocument
       | (UserDocumentCreateInput & { revisionHash?: string }),
   ): string {
-    // oxlint-disable-next-line @typescript-eslint/no-unused-vars
-    const { revisionNumber, revisionHash, ...documentWithoutRevision } =
-      document
+    const documentWithoutRevision: Record<string, unknown> = { ...document }
+    delete documentWithoutRevision.revisionNumber
+    delete documentWithoutRevision.revisionHash
+    delete documentWithoutRevision.deleted
     return unsecureHash(documentWithoutRevision)
   }
 
@@ -84,7 +144,7 @@ export class UserDocumentService {
       },
       include: createInclude(includeOtherFields),
     })
-    return document
+    return document?.deleted ? null : document
   }
 
   async getDocumentsOf(
@@ -98,6 +158,7 @@ export class UserDocumentService {
     const cursor = after ? { id: after } : null
     const documents = await this.prisma.userDocument.findMany({
       where: {
+        deleted: false,
         users: {
           some: {
             id: userId,
@@ -151,6 +212,9 @@ export class UserDocumentService {
     }
   }
 
+  /**
+   * The documents (and tombstones of deleted documents) changed after the given checkpoint.
+   */
   async getChangedDocumentsOf(
     user: User | string,
     first: number | null = null,
@@ -165,13 +229,18 @@ export class UserDocumentService {
             id: userId,
           },
         },
+        // Not a database cursor: the document the checkpoint was taken from may have changed since
+        ...(after && {
+          OR: [
+            { lastModified: { gt: after.lastModified } },
+            { lastModified: after.lastModified, id: { gt: after.id } },
+          ],
+        }),
       },
       orderBy: [{ lastModified: 'asc' }, { id: 'asc' }],
       ...(first && {
         take: first + 1,
       }),
-      ...(after && { cursor: { checkpoint: after } }),
-      skip: 1,
       include: createInclude(includeOtherFields),
     })
 
@@ -181,68 +250,171 @@ export class UserDocumentService {
     }
   }
 
+  /**
+   * Adds the document to the library of the user.
+   *
+   * @param id the id of the document, if the client generated it. Then, adding the same document again (because the answer got lost) is refused instead of creating a duplicate.
+   */
   async addDocument(
     document: UserDocumentCreateInput,
+    userId: string,
+    id: string | null = null,
   ): Promise<UserDocument | null> {
     const data = {
       ...document,
-      revisionHash: this.getRevisionHash(document),
-      contributors: {
-        create: document.authors?.map((author, index) => ({
-          entity: {
-            create: {
-              ...author,
-              type: EntityType.PERSON,
-            },
-          },
-          position: index,
-          role: ContributorRole.AUTHOR,
-        })),
-      },
+      ...(id !== null && { id }),
+      revisionHash: '',
+      users: { connect: { id: userId } },
+      contributors: createContributors(document),
     }
     delete data.authors
     delete data.editors
     delete data.translators
-    return await this.prisma.userDocument.create({
-      data,
-      include: createInclude(false),
+    return await this.prisma.$transaction(async (tx) => {
+      // First, as it serializes the changes: of two concurrent additions with the same id, the second one finds the first one
+      data.lastModified = await this.nextModificationDate(tx)
+      if (id !== null) {
+        const existing = await tx.userDocument.findUnique({
+          where: { id },
+          include: { users: { where: { id: userId } } },
+        })
+        if (existing?.users.length) {
+          throw revisionConflict(existing)
+        } else if (existing) {
+          throw new GraphQLError('The id is already in use.', {
+            extensions: { code: 'BAD_USER_INPUT' },
+          })
+        }
+      }
+      const added = await tx.userDocument.create({ data })
+      return await this.updateRevisionHash(tx, added.id)
     })
   }
 
+  /**
+   * Changes a document of the user, which creates a new revision of it.
+   *
+   * @param generation the revision the change is based on. If given, the change is refused if it is not the current revision.
+   * @returns null if the user has no such document
+   */
   async updateDocument(
     id: string,
     document: UserDocumentUpdateInput,
+    userId: string,
+    generation: number | null = null,
   ): Promise<UserDocument | null> {
-    await this.prisma.documentContributor.deleteMany({
-      where: {
-        documentId: id,
-      },
-    })
     const data = {
       ...document,
-      contributors: {
-        create: document.authors?.map((author, index) => ({
-          entity: {
-            create: {
-              ...author,
-              type: EntityType.PERSON,
-            },
-          },
-          position: index,
-          role: ContributorRole.AUTHOR,
-        })),
-      },
+      contributors: createContributors(document),
     }
     delete data.authors
     delete data.editors
     delete data.translators
-    return await this.prisma.userDocument.update({
-      where: {
-        id,
-      },
-      data,
-      include: createInclude(false),
+    return await this.prisma.$transaction(async (tx) => {
+      if (
+        !(await this.createRevision(tx, id, userId, generation, {
+          deleted: false,
+        }))
+      ) {
+        return null
+      }
+      await tx.documentContributor.deleteMany({
+        where: {
+          documentId: id,
+        },
+      })
+      // The revision belongs to the server
+      delete data.lastModified
+      delete data.revisionNumber
+      delete data.revisionHash
+      await tx.userDocument.update({
+        where: {
+          id,
+        },
+        data,
+      })
+      return await this.updateRevisionHash(tx, id)
     })
+  }
+
+  /**
+   * Deletes a document of the user. The document is kept as tombstone, so that other clients learn about the deletion.
+   *
+   * @param generation the revision the deletion is based on. If given, the deletion is refused if it is not the current revision.
+   * @returns the tombstone - or null if the user has no such document
+   */
+  async deleteDocument(
+    id: string,
+    userId: string,
+    generation: number | null = null,
+  ): Promise<UserDocument | null> {
+    return await this.prisma.$transaction(async (tx) => {
+      const tombstone = await tx.userDocument.findFirst({
+        where: { id, deleted: true, users: { some: { id: userId } } },
+        include: createInclude(false),
+      })
+      if (tombstone) {
+        // Deleting again (because the answer got lost) changes nothing
+        return tombstone
+      }
+      if (
+        !(await this.createRevision(tx, id, userId, generation, {
+          deleted: true,
+        }))
+      ) {
+        return null
+      }
+      // TODO: Remove the content of the document and, after some retention period, the tombstone itself
+      return await this.updateRevisionHash(tx, id)
+    })
+  }
+
+  /**
+   * Optimistic offline lock: the new revision is only created if the document still has the revision the change is based on.
+   * The check and the new revision number are one statement, so that of two concurrent changes exactly one succeeds.
+   *
+   * @returns false if the user has no such document
+   * @throws a revision conflict if the change is based on another revision
+   */
+  private async createRevision(
+    tx: Prisma.TransactionClient,
+    id: string,
+    userId: string,
+    generation: number | null,
+    data: { deleted: boolean },
+  ): Promise<boolean> {
+    const owned = { id, deleted: false, users: { some: { id: userId } } }
+    const lastModified = await this.nextModificationDate(tx)
+    const { count } = await tx.userDocument.updateMany({
+      where: {
+        ...owned,
+        ...(generation !== null && { revisionNumber: generation }),
+      },
+      data: { ...data, lastModified, revisionNumber: { increment: 1 } },
+    })
+    if (count === 1) {
+      return true
+    }
+    const current = await tx.userDocument.findFirst({ where: owned })
+    if (current) {
+      throw revisionConflict(current)
+    }
+    return false
+  }
+}
+
+function createContributors(document: { authors?: AddPersonInput[] }) {
+  return {
+    create: document.authors?.map((author, index) => ({
+      entity: {
+        create: {
+          ...author,
+          type: EntityType.PERSON,
+        },
+      },
+      position: index,
+      role: ContributorRole.AUTHOR,
+    })),
   }
 }
 

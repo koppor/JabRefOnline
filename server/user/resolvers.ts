@@ -32,7 +32,7 @@ import type {
 } from './auth.service'
 
 export type UserChangesEdgeUseDoc = Omit<UserChangesEdge, 'node'> & {
-  node: UserDocument
+  node: UserDocument | null
 }
 
 export type UserChangesResult = Omit<UserChangesConnection, 'edges'> & {
@@ -255,7 +255,8 @@ export class UserResolver {
 
     return {
       edges: documents.map((document) => ({
-        node: document,
+        id: document.id,
+        node: document.deleted ? null : document,
         revision: {
           generation: document.revisionNumber,
           hash: document.revisionHash,
