@@ -1,6 +1,7 @@
 import type {
   AddPersonInput,
   DocumentFilters,
+  FieldValueInput,
   UserChangesCursorInput,
   UserDocumentsConnection,
 } from '#graphql/resolver'
@@ -113,12 +114,12 @@ export class UserDocumentService {
   ): Promise<UserDocument> {
     const document = await tx.userDocument.findUniqueOrThrow({
       where: { id },
-      include: createInclude(false),
+      include: createInclude(true),
     })
     return await tx.userDocument.update({
       where: { id },
       data: { revisionHash: this.getRevisionHash(document) },
-      include: createInclude(false),
+      include: createInclude(true),
     })
   }
 
@@ -131,6 +132,7 @@ export class UserDocumentService {
     delete documentWithoutRevision.revisionNumber
     delete documentWithoutRevision.revisionHash
     delete documentWithoutRevision.deleted
+    delete documentWithoutRevision.other
     return unsecureHash(documentWithoutRevision)
   }
 
@@ -254,14 +256,17 @@ export class UserDocumentService {
    * Adds the document to the library of the user.
    *
    * @param id the id of the document, if the client generated it. Then, adding the same document again (because the answer got lost) is refused instead of creating a duplicate.
+   * @param fields the fields of the document that are not covered by its other properties
    */
   async addDocument(
     document: UserDocumentCreateInput,
     userId: string,
     id: string | null = null,
+    fields: FieldValueInput[] = [],
   ): Promise<UserDocument | null> {
     const data = {
       ...document,
+      other: { create: fields },
       ...(id !== null && { id }),
       revisionHash: '',
       users: { connect: { id: userId } },
@@ -295,6 +300,7 @@ export class UserDocumentService {
    * Changes a document of the user, which creates a new revision of it.
    *
    * @param generation the revision the change is based on. If given, the change is refused if it is not the current revision.
+   * @param fields the fields of the document that are not covered by its other properties. They replace the ones stored so far.
    * @returns null if the user has no such document
    */
   async updateDocument(
@@ -302,9 +308,11 @@ export class UserDocumentService {
     document: UserDocumentUpdateInput,
     userId: string,
     generation: number | null = null,
+    fields: FieldValueInput[] = [],
   ): Promise<UserDocument | null> {
     const data = {
       ...document,
+      other: { create: fields },
       contributors: createContributors(document),
     }
     delete data.authors
@@ -319,6 +327,11 @@ export class UserDocumentService {
         return null
       }
       await tx.documentContributor.deleteMany({
+        where: {
+          documentId: id,
+        },
+      })
+      await tx.userDocumentOtherField.deleteMany({
         where: {
           documentId: id,
         },

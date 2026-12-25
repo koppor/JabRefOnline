@@ -711,6 +711,112 @@ describe('sync', () => {
     expect(error?.extensions).toMatchObject({ code: 'BAD_USER_INPUT' })
   })
 
+  describe('fields', () => {
+    const id = 'pfh0haxfpzowht3oi213cqos'
+    const selection = `
+      __typename
+      title
+      fields {
+        field
+        value
+      }
+    `
+    const addWithFields = gql`
+      mutation AddWithFields($input: AddUserDocumentInput!) {
+        addUserDocument(input: $input) {
+          ${selection}
+        }
+      }
+    `
+    const updateWithFields = gql`
+      mutation UpdateWithFields($input: UpdateUserDocumentInput!) {
+        updateUserDocument(input: $input) {
+          ${selection}
+        }
+      }
+    `
+    const changesWithFields = gql`
+      query ChangesWithFields($after: UserChangesCursorInput) {
+        me {
+          changes(after: $after) {
+            edges {
+              node {
+                ${selection}
+              }
+            }
+          }
+        }
+      }
+    `
+
+    it('are kept for a document of any type', async () => {
+      const { checkpoint } = await pull()
+
+      const added = await run(addWithFields, {
+        input: {
+          id,
+          other: { title: 'Honey' },
+          fields: [
+            { field: 'publisher', value: '{Beehive} Press' },
+            { field: 'entrytype', value: 'book' },
+          ],
+        },
+      })
+      const book = {
+        __typename: 'Other',
+        title: 'Honey',
+        fields: [
+          { field: 'entrytype', value: 'book' },
+          { field: 'publisher', value: '{Beehive} Press' },
+        ],
+      }
+      expect(added.data).toEqual({ addUserDocument: book })
+      expect(
+        (await run(changesWithFields, { after: checkpoint })).data,
+      ).toEqual({ me: { changes: { edges: [{ node: book }] } } })
+    })
+
+    it('are replaced by an update', async () => {
+      await run(addWithFields, {
+        input: {
+          id,
+          other: { title: 'Honey' },
+          fields: [{ field: 'publisher', value: 'Beehive Press' }],
+        },
+      })
+
+      const updated = await run(updateWithFields, {
+        input: {
+          id,
+          generation: 1,
+          journalArticle: { title: 'Honey' },
+          fields: [{ field: 'year', value: '2019' }],
+        },
+      })
+
+      expect(updated.data).toEqual({
+        updateUserDocument: {
+          __typename: 'JournalArticle',
+          title: 'Honey',
+          fields: [{ field: 'year', value: '2019' }],
+        },
+      })
+    })
+
+    it('are refused if one is given twice', async () => {
+      const { error } = await run(addWithFields, {
+        input: {
+          other: { title: 'Honey' },
+          fields: [
+            { field: 'year', value: '2019' },
+            { field: 'year', value: '2020' },
+          ],
+        },
+      })
+      expect(error?.extensions).toMatchObject({ code: 'BAD_USER_INPUT' })
+    })
+  })
+
   it('does not change documents of other users', async () => {
     const foreign = await resolve('PrismaClient').userDocument.create({
       data: { type: 'OTHER', title: 'Foreign', revisionHash: '' },

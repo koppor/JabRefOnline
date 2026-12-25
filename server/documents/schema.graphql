@@ -313,6 +313,12 @@ interface Document implements Node {
   revision: RevisionInfo!
 
   """
+  The fields of the document that are not covered by its other properties, as they are written in the BibTeX entry.
+  If a field is given here and covered by another property, the value given here is the exact one.
+  """
+  fields: [FieldValue!]!
+
+  """
   The keys by which the document can be cited.
   The first key is the preferred one, the others are aliases to aid users who change their citation keys but have legacy documents which use older keys for the same entry.
 
@@ -518,6 +524,12 @@ interface Article implements Node & Document {
   The revision of the document. Changing the document creates a new revision.
   """
   revision: RevisionInfo!
+
+  """
+  The fields of the document that are not covered by its other properties, as they are written in the BibTeX entry.
+  If a field is given here and covered by another property, the value given here is the exact one.
+  """
+  fields: [FieldValue!]!
   citationKeys: [String!]!
   lastModified: DateTime
   added: DateTime
@@ -560,6 +572,12 @@ type Other implements Node & Document {
   The revision of the document. Changing the document creates a new revision.
   """
   revision: RevisionInfo!
+
+  """
+  The fields of the document that are not covered by its other properties, as they are written in the BibTeX entry.
+  If a field is given here and covered by another property, the value given here is the exact one.
+  """
+  fields: [FieldValue!]!
   citationKeys: [String!]!
   lastModified: DateTime
   added: DateTime
@@ -595,6 +613,39 @@ type Other implements Node & Document {
 }
 
 """
+A field of a document, as it is written in a BibTeX entry.
+"""
+type FieldValue {
+  field: String!
+  value: String!
+}
+
+input FieldValueInput {
+  field: String!
+  value: String!
+}
+
+"""
+A document that is neither a journal article, nor a proceedings article, nor a thesis.
+Its type - and what is specific for it - is given by the fields of the document ("entrytype").
+"""
+input AddOtherInput {
+  citationKeys: [String!]
+  lastModified: DateTime
+  added: DateTime
+  title: String
+  subtitle: String
+  titleAddon: String
+  abstract: String
+  authors: [AddEntityInput!]
+  note: String
+  languages: [String!]
+  publicationState: String
+  doi: String
+  keywords: [String!]
+}
+
+"""
 Input for creating a new user document.
 """
 input AddUserDocumentInput {
@@ -612,6 +663,13 @@ input AddUserDocumentInput {
   journalArticle: AddJournalArticleInput
   proceedingsArticle: AddProceedingsArticleInput
   thesis: AddThesisInput
+  other: AddOtherInput
+
+  """
+  The fields of the document that are not covered by its other properties (see Document.fields).
+  When updating, they replace the fields stored so far.
+  """
+  fields: [FieldValueInput!]
 }
 
 input UpdateUserDocumentInput {
@@ -631,6 +689,13 @@ input UpdateUserDocumentInput {
   journalArticle: AddJournalArticleInput
   proceedingsArticle: AddProceedingsArticleInput
   thesis: AddThesisInput
+  other: AddOtherInput
+
+  """
+  The fields of the document that are not covered by its other properties (see Document.fields).
+  When updating, they replace the fields stored so far.
+  """
+  fields: [FieldValueInput!]
 }
 
 extend type Query {
