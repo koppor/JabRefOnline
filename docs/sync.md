@@ -36,6 +36,20 @@ Without `generation`, the change is applied to whatever is stored.
 
 Only the documents of the current user can be changed.
 
+## Fields
+
+A document has typed properties (title, authors, journal, ...), but not for everything a BibTeX entry can contain, and not for every type of entry.
+What the typed properties do not cover is stored as it is written in the BibTeX entry: `Document.fields`, set by `fields` of `addUserDocument` and `updateUserDocument`.
+
+- An entry that is neither a journal article, nor a proceedings article, nor a thesis is added as `other`; its type is the field `entrytype`.
+- If a typed property does not reproduce a field exactly - for example an author written as "Donald E. Knuth" becomes the person "Knuth, Donald E." - the client also sends the field as written.
+  A client reading the document takes the value given in `fields`.
+
+This way, an entry written to the server comes back as it was written.
+
+An update carries the whole document: lists (citation keys, keywords, authors), the pages and the journal that are left out are removed, so a client sends every property it knows - `null` for what the entry does not have.
+Only `fields` are kept if an update leaves them out: a client that does not know them must not remove what another client stored there.
+
 ## Not done yet
 
 - The hash cannot be computed by a client, so a client cannot recognize that a change on the server is the change it made itself.

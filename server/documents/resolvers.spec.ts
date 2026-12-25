@@ -128,6 +128,7 @@ describe('mutation', () => {
         },
         'userId',
         null,
+        [],
       )
     })
 

@@ -1,9 +1,12 @@
 import type {
   AddJournalArticleInput,
+  AddOtherInput,
   AddProceedingsArticleInput,
   AddThesisInput,
   AddUserDocumentInput,
   DocumentResolvers,
+  FieldValue,
+  FieldValueInput,
   Institution,
   JournalIssue,
   MutationAddUserDocumentArgs,
@@ -76,6 +79,19 @@ async function getUserId(context: Context): Promise<string> {
   return user.id
 }
 
+function getFields(
+  input: AddUserDocumentInput | UpdateUserDocumentInput,
+): FieldValueInput[] {
+  const fields = input.fields ?? []
+  const names = new Set(fields.map((field) => field.field))
+  if (names.size !== fields.length || names.has('')) {
+    throw new GraphQLError('Each field needs a name and can be given once.', {
+      extensions: { code: ApolloServerErrorCode.BAD_USER_INPUT },
+    })
+  }
+  return fields
+}
+
 function getRevision(document: UserDocument): RevisionInfo {
   return {
     generation: document.revisionNumber,
@@ -88,7 +104,8 @@ function convertDocumentInput(
   document:
     | AddJournalArticleInput
     | AddProceedingsArticleInput
-    | AddThesisInput,
+    | AddThesisInput
+    | AddOtherInput,
 ): UserDocumentCreateInput {
   /* TODO: Save those fields as well
   const special = document.fields
@@ -219,7 +236,10 @@ export class Mutation {
     context: Context,
   ): Promise<UserDocument | null> {
     const document =
-      input.journalArticle ?? input.proceedingsArticle ?? input.thesis
+      input.journalArticle ??
+      input.proceedingsArticle ??
+      input.thesis ??
+      input.other
     const documentType = this.getDocumentType(input)
     if (!document || !documentType) {
       throw new Error('No document given')
@@ -233,6 +253,7 @@ export class Mutation {
       convertDocumentInput(documentType, document),
       await getUserId(context),
       input.id ?? null,
+      getFields(input),
     )
   }
 
@@ -245,6 +266,8 @@ export class Mutation {
       return 'PROCEEDINGS_ARTICLE'
     } else if (input.thesis) {
       return 'THESIS'
+    } else if (input.other) {
+      return 'OTHER'
     }
     return null
   }
@@ -255,7 +278,10 @@ export class Mutation {
     context: Context,
   ): Promise<UserDocument | null> {
     const document =
-      input.journalArticle ?? input.proceedingsArticle ?? input.thesis
+      input.journalArticle ??
+      input.proceedingsArticle ??
+      input.thesis ??
+      input.other
     const documentType = this.getDocumentType(input)
     if (!document || !documentType) {
       throw new Error('No document given')
@@ -266,6 +292,7 @@ export class Mutation {
       convertDocumentInput(documentType, document),
       await getUserId(context),
       input.generation ?? null,
+      input.fields == null ? null : getFields(input),
     )
   }
 
@@ -323,6 +350,12 @@ export class DocumentResolver {
 
   revision(document: UserDocument): RevisionInfo {
     return getRevision(document)
+  }
+
+  fields(document: UserDocument): FieldValue[] {
+    return (document.other ?? [])
+      .map(({ field, value }) => ({ field, value }))
+      .sort((a, b) => a.field.localeCompare(b.field))
   }
 }
 
