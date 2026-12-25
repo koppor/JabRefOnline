@@ -13,6 +13,11 @@ TODO:
 """
 type JournalArticle implements Node & Document & Article & HasParent & Translatable {
   id: ID!
+
+  """
+  The revision of the document. Changing the document creates a new revision.
+  """
+  revision: RevisionInfo!
   citationKeys: [String!]!
   lastModified: DateTime
   added: DateTime

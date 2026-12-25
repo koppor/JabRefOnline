@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mock, mockReset } from 'vitest-mock-extended'
 import { createUnauthenticatedContext } from '~/test/context.helper'
+import type { Context } from '../context'
 import { register, resolve } from '../tsyringe'
 import { DocumentResolver } from './resolvers'
 import type { UserDocument, UserDocumentService } from './user.document.service'
@@ -11,6 +12,10 @@ const query = resolve('DocumentQuery')
 const mutation = resolve('DocumentMutation')
 
 const context = createUnauthenticatedContext()
+const authenticatedContext = {
+  ...context,
+  getUser: () => Promise.resolve({ id: 'userId' }),
+} as Context
 
 beforeEach(() => {
   mockReset(userDocumentService)
@@ -90,36 +95,51 @@ describe('mutation', () => {
             },
           },
         },
-        context,
+        authenticatedContext,
       )
-      expect(userDocumentService.addDocument).toHaveBeenCalledWith({
-        added: undefined,
-        citationKeys: [],
-        lastModified: undefined,
-        type: 'JOURNAL_ARTICLE',
-        authors: [
-          {
-            family: 'Doe',
-            given: 'John',
-          },
-        ],
-        abstract: undefined,
-        doi: undefined,
-        electronicId: null,
-        keywords: [],
-        languages: [],
-        note: undefined,
-        originalLanguages: [],
-        pageEnd: null,
-        pageStart: null,
-        publicationState: undefined,
-        publishedAt: null,
-        revisionNumber: undefined,
-        subtitle: undefined,
-        title: undefined,
-        titleAddon: undefined,
-        translators: [],
-      })
+      expect(userDocumentService.addDocument).toHaveBeenCalledWith(
+        {
+          added: undefined,
+          citationKeys: [],
+          lastModified: undefined,
+          type: 'JOURNAL_ARTICLE',
+          authors: [
+            {
+              family: 'Doe',
+              given: 'John',
+            },
+          ],
+          abstract: undefined,
+          doi: undefined,
+          electronicId: null,
+          keywords: [],
+          languages: [],
+          note: undefined,
+          originalLanguages: [],
+          pageEnd: null,
+          pageStart: null,
+          publicationState: undefined,
+          publishedAt: null,
+          revisionNumber: undefined,
+          subtitle: undefined,
+          title: undefined,
+          titleAddon: undefined,
+          translators: [],
+        },
+        'userId',
+        null,
+      )
+    })
+
+    it('needs a logged in user', async () => {
+      await expect(
+        mutation.addUserDocument(
+          {},
+          { input: { journalArticle: { title: 'Title' } } },
+          context,
+        ),
+      ).rejects.toThrow('logged in')
+      expect(userDocumentService.addDocument).not.toHaveBeenCalled()
     })
   })
 })

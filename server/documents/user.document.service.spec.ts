@@ -80,6 +80,7 @@ const testDocument: UserDocument = {
   priority: null,
   revisionNumber: 1,
   revisionHash: 'test',
+  deleted: false,
   doi: null,
   eprint: null,
   eprintclass: null,

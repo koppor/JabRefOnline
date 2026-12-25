@@ -1,6 +1,8 @@
+import type { GraphQLFormattedError } from 'graphql'
 import { gql } from 'graphql-tag'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import * as prisma from '~/server/database/util'
+import { resolve } from '~/server/tsyringe'
 import { createAuthenticatedClient } from '~/test/apollo.server'
 import { removeIds } from '~/test/util'
 
@@ -377,6 +379,16 @@ describe('roundtrip', () => {
         variables: { id: 'ckondtcaf000101mh7x9g4gia' },
       })
       expect(removeIds(result.body)).toMatchInlineSnapshot(
+        {
+          singleResult: {
+            data: {
+              userDocument: {
+                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+                lastModified: expect.any(Date),
+              },
+            },
+          },
+        },
         `
         {
           "kind": "single",
@@ -427,7 +439,7 @@ describe('roundtrip', () => {
                   "keyword2",
                 ],
                 "languages": [],
-                "lastModified": 2021-01-01T00:00:00.000Z,
+                "lastModified": Any<Date>,
                 "note": null,
                 "pageEnd": "2811",
                 "pageStart": "2779",
@@ -445,5 +457,264 @@ describe('roundtrip', () => {
       `,
       )
     })
+  })
+})
+
+describe('sync', () => {
+  const documentId = 'ckondtcaf000101mh7x9g4gia'
+
+  const changesQuery = gql`
+    query Changes($after: UserChangesCursorInput) {
+      me {
+        changes(after: $after) {
+          edges {
+            id
+            node {
+              title
+            }
+            revision {
+              generation
+            }
+          }
+          pageInfo {
+            endCursor {
+              id
+              lastModified
+            }
+          }
+        }
+      }
+    }
+  `
+  const addMutation = gql`
+    mutation Add($input: AddUserDocumentInput!) {
+      addUserDocument(input: $input) {
+        id
+        revision {
+          generation
+        }
+      }
+    }
+  `
+  const updateMutation = gql`
+    mutation Update($input: UpdateUserDocumentInput!) {
+      updateUserDocument(input: $input) {
+        id
+        revision {
+          generation
+        }
+      }
+    }
+  `
+  const deleteMutation = gql`
+    mutation Delete($input: DeleteUserDocumentInput!) {
+      deleteUserDocument(input: $input) {
+        generation
+      }
+    }
+  `
+  const titleQuery = gql`
+    query Title($id: ID!) {
+      userDocument(id: $id) {
+        title
+      }
+    }
+  `
+
+  interface Edge {
+    id: string
+    node: { title: string } | null
+    revision: { generation: number }
+  }
+
+  /** Runs the operation as the test user and returns its `data` and its first error. */
+  async function run<TData = unknown>(
+    query: ReturnType<typeof gql>,
+    variables: Record<string, unknown> = {},
+  ): Promise<{ data?: TData | null; error?: GraphQLFormattedError }> {
+    const client = await createAuthenticatedClient()
+    const { body } = await client.executeOperation<TData>({ query, variables })
+    if (body.kind !== 'single') {
+      throw new Error('Expected single result')
+    }
+    return {
+      data: body.singleResult.data,
+      error: body.singleResult.errors?.[0],
+    }
+  }
+
+  /** Pulls the changes after the given checkpoint. */
+  async function pull(after?: unknown) {
+    const { data } = await run<{
+      me: { changes: { edges: Edge[]; pageInfo: { endCursor: unknown } } }
+    }>(changesQuery, { after })
+    if (!data) {
+      throw new Error('Expected changes')
+    }
+    return {
+      edges: data.me.changes.edges,
+      checkpoint: data.me.changes.pageInfo.endCursor,
+    }
+  }
+
+  function update(title: string, generation?: number) {
+    return run(updateMutation, {
+      input: { id: documentId, generation, journalArticle: { title } },
+    })
+  }
+
+  it('first pull offers all documents', async () => {
+    const { edges } = await pull()
+    expect(edges.map((edge) => edge.revision.generation)).toEqual([
+      1, 1, 1, 1, 1, 1,
+    ])
+  })
+
+  it('update creates a new revision, which is offered after the checkpoint', async () => {
+    const { checkpoint } = await pull()
+
+    const { data } = await update('Changed', 1)
+    expect(data).toEqual({
+      updateUserDocument: { id: documentId, revision: { generation: 2 } },
+    })
+
+    const { edges, checkpoint: nextCheckpoint } = await pull(checkpoint)
+    expect(edges).toEqual([
+      {
+        id: documentId,
+        node: { title: 'Changed' },
+        revision: { generation: 2 },
+      },
+    ])
+    expect((await pull(nextCheckpoint)).edges).toEqual([])
+  })
+
+  it('update based on an outdated revision is refused', async () => {
+    await update('Changed first', 1)
+
+    const { data, error } = await update('Changed second', 1)
+
+    expect(data).toEqual({ updateUserDocument: null })
+    expect(error?.extensions).toMatchObject({
+      code: 'REVISION_CONFLICT',
+      revision: { generation: 2 },
+    })
+    expect((await run(titleQuery, { id: documentId })).data).toEqual({
+      userDocument: { title: 'Changed first' },
+    })
+  })
+
+  it('of two concurrent updates based on the same revision, one is refused', async () => {
+    const results = await Promise.all([
+      update('Changed by A', 1),
+      update('Changed by B', 1),
+    ])
+
+    const codes = results.map((result) => result.error?.extensions?.code)
+    expect(codes.filter((code) => code === 'REVISION_CONFLICT')).toHaveLength(1)
+    expect(codes.filter((code) => code === undefined)).toHaveLength(1)
+    const { edges } = await pull()
+    expect(edges.at(-1)).toMatchObject({
+      id: documentId,
+      revision: { generation: 2 },
+    })
+  })
+
+  it('update without revision overwrites', async () => {
+    await update('Changed first', 1)
+
+    const { data } = await update('Changed second')
+
+    expect(data).toEqual({
+      updateUserDocument: { id: documentId, revision: { generation: 3 } },
+    })
+  })
+
+  it('delete leaves a tombstone, which is offered after the checkpoint', async () => {
+    const { checkpoint } = await pull()
+    const input = { id: documentId, generation: 1 }
+
+    const { data } = await run(deleteMutation, { input })
+    expect(data).toEqual({ deleteUserDocument: { generation: 2 } })
+
+    expect((await run(titleQuery, { id: documentId })).data).toEqual({
+      userDocument: null,
+    })
+    expect((await pull(checkpoint)).edges).toEqual([
+      { id: documentId, node: null, revision: { generation: 2 } },
+    ])
+    // Deleting again - because the answer got lost - changes nothing
+    expect((await run(deleteMutation, { input })).data).toEqual(data)
+    expect((await update('Changed', 2)).data).toEqual({
+      updateUserDocument: null,
+    })
+  })
+
+  it('delete based on an outdated revision is refused', async () => {
+    await update('Changed', 1)
+
+    const { error } = await run(deleteMutation, {
+      input: { id: documentId, generation: 1 },
+    })
+
+    expect(error?.extensions).toMatchObject({
+      code: 'REVISION_CONFLICT',
+      revision: { generation: 2 },
+    })
+    expect((await run(titleQuery, { id: documentId })).data).toEqual({
+      userDocument: { title: 'Changed' },
+    })
+  })
+
+  it('added document is offered after the checkpoint and not added twice', async () => {
+    const { checkpoint } = await pull()
+    const input = {
+      id: 'tz4a98xxat96iws9zmbrgj3a',
+      journalArticle: { title: 'New' },
+    }
+
+    const { data } = await run(addMutation, { input })
+    expect(data).toEqual({
+      addUserDocument: { id: input.id, revision: { generation: 1 } },
+    })
+
+    const { error } = await run(addMutation, { input })
+    expect(error?.extensions).toMatchObject({
+      code: 'REVISION_CONFLICT',
+      revision: { generation: 1 },
+    })
+    expect((await pull(checkpoint)).edges).toEqual([
+      { id: input.id, node: { title: 'New' }, revision: { generation: 1 } },
+    ])
+  })
+
+  it('refuses an id that is no CUID', async () => {
+    const { error } = await run(addMutation, {
+      input: { id: '../etc', journalArticle: { title: 'New' } },
+    })
+    expect(error?.extensions).toMatchObject({ code: 'BAD_USER_INPUT' })
+  })
+
+  it('does not change documents of other users', async () => {
+    const foreign = await resolve('PrismaClient').userDocument.create({
+      data: { type: 'OTHER', title: 'Foreign', revisionHash: '' },
+    })
+
+    const updated = await run(updateMutation, {
+      input: { id: foreign.id, journalArticle: { title: 'Changed' } },
+    })
+    const deleted = await run(deleteMutation, { input: { id: foreign.id } })
+    const added = await run(addMutation, {
+      input: { id: foreign.id, journalArticle: { title: 'Changed' } },
+    })
+
+    expect(updated.data).toEqual({ updateUserDocument: null })
+    expect(deleted.data).toEqual({ deleteUserDocument: null })
+    expect(added.error?.extensions).toMatchObject({ code: 'BAD_USER_INPUT' })
+    expect(
+      await resolve('PrismaClient').userDocument.findUnique({
+        where: { id: foreign.id },
+      }),
+    ).toEqual(foreign)
   })
 })
